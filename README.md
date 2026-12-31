@@ -18,7 +18,7 @@ A Telegram bot for reminders and notes. You write or say "remind me about bread 
 ```mermaid
 flowchart LR
   user([Telegram]) --> B[Bot, aiogram] --> D[(SQLite)]
-  B --> G[Groq: text, photo, voice]
+  B --> G[Gemini: text, photo, voice]
   B --> W[Open-Meteo: weather]
   S[Check every 30 seconds] --> D
   S -->|time has come| user
@@ -28,7 +28,7 @@ The language model returns a fixed set of fields: is it a reminder, what about, 
 
 ## Run it
 
-You need Python 3.12, a token from [@BotFather](https://t.me/BotFather) and, for the AI, a key from [Groq](https://console.groq.com/keys).
+You need Python 3.12, a token from [@BotFather](https://t.me/BotFather) and, for the AI, a key from [Google AI Studio](https://aistudio.google.com/apikey).
 
 ```bash
 pip install -r requirements.txt
@@ -39,7 +39,7 @@ Put the settings in a file named `.env`:
 
 ```ini
 BOT_TOKEN=...
-GROQ_API_KEY=...          # without it the bot works, but without AI
+GEMINI_API_KEY=...        # without it the bot works, but without AI
 ADMIN_IDS=123456789       # your Telegram id
 TIMEZONE=Europe/Kyiv
 ```
@@ -55,4 +55,4 @@ TIMEZONE=Europe/Kyiv
 | [`database.py`](database.py) | Users, reminders, notes |
 | [`tests`](tests) | AI part against a stand-in server, no key needed |
 
-Notes are stored without encryption, and the owner of the bot can read them.
+Notes are stored without encryption, and the owner of the bot can read them. Messages, photos, voice and recent notes go to Google for the AI answers; on the free tier Google may use them to improve its products.

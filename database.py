@@ -162,8 +162,8 @@ class Database:
     @staticmethod
     async def get_context(user_id, limit=6):
         async with aiosqlite.connect(DB_NAME, timeout=30) as db:
-            async with db.execute("SELECT role, content FROM context WHERE user_id=? ORDER BY id ASC LIMIT ?", (user_id, limit)) as c:
-                return [{"role": r[0], "content": r[1]} for r in await c.fetchall()]
+            async with db.execute("SELECT role, content FROM context WHERE user_id=? ORDER BY id DESC LIMIT ?", (user_id, limit)) as c:
+                return [{"role": r[0], "content": r[1]} for r in reversed(await c.fetchall())]
 
     @staticmethod
     async def get_active_reminders(user_id):

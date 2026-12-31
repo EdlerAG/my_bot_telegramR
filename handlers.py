@@ -13,7 +13,7 @@ from aiogram_calendar import SimpleCalendar, SimpleCalendarCallback
 
 from database import Database
 from config import ADMIN_IDS, logger
-from ai_engine import groq_text_brain, groq_transcribe, groq_analyze_image, groq_summarize_video
+from ai_engine import text_brain, transcribe, analyze_image, summarize_video
 from utils import create_backup, get_youtube_id
 from locales import t
 
@@ -447,7 +447,7 @@ async def youtube_handler(m: types.Message):
     if not video_id: return
     
     status_msg = await m.reply(t("yt_processing", lang))
-    summary = await groq_summarize_video(video_id, lang)
+    summary = await summarize_video(video_id, lang)
     
     await status_msg.delete()
     if summary:
@@ -847,7 +847,7 @@ async def voice_handler(m: types.Message):
     path = f"voice_{m.from_user.id}.ogg"
     await m.bot.download_file(file.file_path, path)
     u = await Database.get_user(m.from_user.id)
-    text = await groq_transcribe(path, u[5])
+    text = await transcribe(path, u[5])
     if os.path.exists(path): os.remove(path)
     if not text:
         await m.reply(t("ai_error", u[5]))
@@ -862,7 +862,7 @@ async def photo_handler(m: types.Message):
     path = f"photo_{m.from_user.id}.jpg"
     await m.bot.download_file(file.file_path, path)
     u = await Database.get_user(m.from_user.id)
-    ans = await groq_analyze_image(m.caption or "Describe", path, u[0], u[5])
+    ans = await analyze_image(m.caption or "Describe", path, u[0], u[5])
     if os.path.exists(path): os.remove(path)
     await m.reply(ans)
 
@@ -888,7 +888,7 @@ async def text_handler(m: types.Message):
 async def process_smart(m, text):
     u = await Database.get_user(m.from_user.id)
     # u[0]=toxic, u[1]=lat, u[2]=lon, u[5]=lang
-    res = await groq_text_brain(text, m.from_user.id, u[0], u[1], u[2], u[5], bool(m.forward_origin))
+    res = await text_brain(text, m.from_user.id, u[0], u[1], u[2], u[5], bool(m.forward_origin))
     
     if not res:
         await m.answer(t("ai_error", u[5]), reply_markup=await get_kb(m.from_user.id))

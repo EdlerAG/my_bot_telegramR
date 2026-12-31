@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 TOKEN = os.getenv("BOT_TOKEN")
-GROQ_KEY = os.getenv("GROQ_API_KEY")
+GEMINI_KEY = os.getenv("GEMINI_API_KEY")
 TIMEZONE = os.getenv("TIMEZONE", "Europe/Kyiv")
 DB_NAME = "jarvis_db.db"
 
@@ -32,5 +32,5 @@ if not TOKEN:
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("JarvisBot")
 
-if not GROQ_KEY:
-    logger.warning("⚠️ GROQ_API_KEY відсутній. AI-функції (чат/голос/фото/YouTube summary) будуть вимкнені.")
+if not GEMINI_KEY:
+    logger.warning("⚠️ GEMINI_API_KEY відсутній. AI-функції (чат/голос/фото/YouTube summary) будуть вимкнені.")

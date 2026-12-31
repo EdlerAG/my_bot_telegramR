@@ -5,30 +5,67 @@ import base64
 import re
 from datetime import datetime
 import pytz
-from config import GROQ_KEY, TIMEZONE, logger
+from config import GEMINI_KEY, TIMEZONE, logger
 from utils import clean_json_response, get_weather, get_video_transcript
 from locales import t
 
-# Groq час від часу вимикає моделі: https://console.groq.com/docs/deprecations
-MODEL_TEXT = "openai/gpt-oss-120b"
-MODEL_VISION = "qwen/qwen3.8-27b"
-MODEL_AUDIO = "whisper-large-v3"
-GROQ_URL = "https://api.groq.com/openai/v1"
-REQUEST_TIMEOUT = ClientTimeout(total=25, connect=10)
+# Google час від часу вимикає моделі: https://ai.google.dev/gemini-api/docs/deprecations
+# Друга модель легша: відповідає, коли перша перевантажена, вичерпала ліміт або її вже вимкнули.
+MODELS = ("gemini-3.8-flash", "gemini-3.5-flash-lite")
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+REQUEST_TIMEOUT = ClientTimeout(total=40, connect=10)
 
-async def groq_post(path, **body):
-    """Один запит до Groq. Відмову (ключ, вимкнена модель, ліміт) видно в журналі разом із причиною."""
-    async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
-        async with session.post(f"{GROQ_URL}/{path}", headers={"Authorization": f"Bearer {GROQ_KEY}"}, **body) as resp:
-            data = await resp.json(content_type=None)
-            if resp.status != 200:
-                error = (data or {}).get("error") or {}
-                raise RuntimeError(f"Groq {resp.status}: {error.get('code') or error.get('message')}")
-            return data
+REPLY_FIELDS = {
+    "type": "object",
+    "properties": {
+        "is_reminder": {"type": "boolean"},
+        "task": {"type": ["string", "null"]},
+        "time": {"type": ["string", "null"], "description": "YYYY-MM-DD HH:MM:SS"},
+        "recurrence": {"type": ["string", "null"], "description": "daily, weekly or null"},
+        "save_note": {"type": ["string", "null"]},
+        "reply": {"type": "string"},
+    },
+    "required": ["is_reminder", "task", "time", "recurrence", "save_note", "reply"],
+}
 
-async def groq_chat(**payload):
-    data = await groq_post("chat/completions", json=payload)
-    return data["choices"][0]["message"]["content"]
+def turn(role, *parts):
+    return {"role": role, "parts": [{"text": p} if isinstance(p, str) else p for p in parts]}
+
+def file_part(path, mime):
+    with open(path, "rb") as f:
+        return {"inlineData": {"mimeType": mime, "data": base64.b64encode(f.read()).decode()}}
+
+async def gemini(contents, system, **config):
+    """Відповідь моделі текстом. Відмову (ключ, вимкнена модель, ліміт) видно в журналі разом із причиною."""
+    body = {
+        "systemInstruction": {"parts": [{"text": system}]},
+        "contents": contents,
+        "generationConfig": {"thinkingConfig": {"thinkingLevel": "LOW"}, **config},
+    }
+    async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT, headers={"x-goog-api-key": GEMINI_KEY}) as session:
+        for model in MODELS:
+            async with session.post(f"{GEMINI_URL}/models/{model}:generateContent", json=body) as resp:
+                data = await resp.json(content_type=None) or {}
+                if resp.status == 200:
+                    return answer_text(data)
+                error = data.get("error") or {}
+                refusal = f"Gemini {resp.status} {model}: {error.get('status')} {error.get('message')}"
+                if resp.status not in (404, 429, 500, 503):
+                    break
+                logger.warning(refusal)
+    raise RuntimeError(refusal)
+
+def answer_text(data):
+    candidate = (data.get("candidates") or [{}])[0]
+    parts = (candidate.get("content") or {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
+    if not text:
+        reason = candidate.get("finishReason") or (data.get("promptFeedback") or {}).get("blockReason")
+        raise RuntimeError(f"Gemini: порожня відповідь, {reason}")
+    return text
+
+def no_key(lang):
+    return "Вибач, ШІ тимчасово недоступний." if lang == "uk" else "Sorry, the AI is temporarily unavailable."
 
 def sanitize_ai_reply(text: str, lang: str) -> str:
     if not text:
@@ -43,46 +80,33 @@ def sanitize_ai_reply(text: str, lang: str) -> str:
         return "Вибач, попередня відповідь пошкодилась. Напиши ще раз коротко — відповім чистою українською 🙌"
     return cleaned
 
-async def groq_transcribe(file_path, lang="uk"):
-    if not GROQ_KEY:
+async def transcribe(file_path, lang="uk"):
+    if not GEMINI_KEY:
         return ""
 
+    system = f"""You write down speech. Return only the words that were said, in the language of the speaker
+(most likely {lang}), with normal punctuation. Do not answer them, do not translate, do not add anything."""
     try:
-        with open(file_path, 'rb') as f:
-            data = aiohttp.FormData()
-            data.add_field('file', f)
-            data.add_field('model', MODEL_AUDIO)
-            return (await groq_post("audio/transcriptions", data=data)).get('text', '')
+        text = await gemini([turn("user", file_part(file_path, "audio/ogg"), "Write down this voice message.")], system)
+        return text.strip()
     except Exception as e:
         logger.error(f"Transcribe error: {e}")
         return ""
 
-async def groq_analyze_image(text_prompt, image_path, is_toxic, lang="uk"):
-    if not GROQ_KEY:
-        return "AI недоступний: відсутній GROQ_API_KEY." if lang == "uk" else "AI is unavailable: missing GROQ_API_KEY."
+async def analyze_image(text_prompt, image_path, is_toxic, lang="uk"):
+    if not GEMINI_KEY:
+        return no_key(lang)
 
-    with open(image_path, "rb") as f:
-        encoded = base64.b64encode(f.read()).decode('utf-8')
-    
-    base_style = t("ai_persona_toxic", lang) if is_toxic else t("ai_persona_nice", lang)
-    
-    payload = {
-        "model": MODEL_VISION,
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": f"{text_prompt}. System instruction: {base_style}. Language: {lang}"},
-            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
-        ]}],
-        "max_tokens": 400,
-        "reasoning_effort": "none"
-    }
+    persona = t("ai_persona_toxic", lang) if is_toxic else t("ai_persona_nice", lang)
+    system = f"{persona}. Language: {lang}. Answer briefly, up to 100 words, plain text without Markdown."
     try:
-        return await groq_chat(**payload)
+        return await gemini([turn("user", file_part(image_path, "image/jpeg"), text_prompt)], system)
     except Exception as e:
         logger.error(f"Vision error: {e}")
         return t("ai_error", lang)
 
-async def groq_summarize_video(video_id, lang="uk"):
-    if not GROQ_KEY:
+async def summarize_video(video_id, lang="uk"):
+    if not GEMINI_KEY:
         return None
 
     transcript = await get_video_transcript(video_id, lang)
@@ -99,29 +123,21 @@ async def groq_summarize_video(video_id, lang="uk"):
     3. 💡 Interesting insight.
     """
     
-    payload = {
-        "model": MODEL_TEXT,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"Transcript: {transcript}"}
-        ]
-    }
     try:
-        return await groq_chat(**payload)
+        return await gemini([turn("user", f"Transcript: {transcript}")], system_prompt)
     except Exception as e:
         logger.error(f"Summarize error: {e}")
         return None
 
-async def groq_text_brain(text, user_id, is_toxic, lat, lon, lang="uk", is_forwarded=False):
-    if not GROQ_KEY:
-        fallback = "Вибач, AI-модуль тимчасово недоступний (нема GROQ_API_KEY)." if lang == "uk" else "Sorry, AI module is temporarily unavailable (missing GROQ_API_KEY)."
+async def text_brain(text, user_id, is_toxic, lat, lon, lang="uk", is_forwarded=False):
+    if not GEMINI_KEY:
         return {
             "is_reminder": False,
             "task": None,
             "time": None,
             "recurrence": None,
             "save_note": None,
-            "reply": fallback,
+            "reply": no_key(lang),
         }
 
     from database import Database
@@ -161,14 +177,14 @@ async def groq_text_brain(text, user_id, is_toxic, lat, lon, lang="uk", is_forwa
     }}
     """
     
-    messages = [{"role": "system", "content": system_prompt}] + history + [{"role": "user", "content": text}]
+    contents = [turn("model" if m["role"] == "assistant" else "user", m["content"]) for m in history]
+    contents.append(turn("user", text))
     
     try:
-        content = await groq_chat(
-            model=MODEL_TEXT,
-            messages=messages,
-            response_format={"type": "json_object"},
-            temperature=0.2,
+        content = await gemini(
+            contents, system_prompt,
+            responseMimeType="application/json",
+            responseJsonSchema=REPLY_FIELDS,
         )
         parsed = json.loads(clean_json_response(content))
         parsed['reply'] = sanitize_ai_reply(parsed.get('reply', ''), lang)
