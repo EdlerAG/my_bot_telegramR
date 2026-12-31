@@ -849,6 +849,9 @@ async def voice_handler(m: types.Message):
     u = await Database.get_user(m.from_user.id)
     text = await groq_transcribe(path, u[5])
     if os.path.exists(path): os.remove(path)
+    if not text:
+        await m.reply(t("ai_error", u[5]))
+        return
     await m.reply(f"🗣 {text}")
     await process_smart(m, text)
 
@@ -887,9 +890,11 @@ async def process_smart(m, text):
     # u[0]=toxic, u[1]=lat, u[2]=lon, u[5]=lang
     res = await groq_text_brain(text, m.from_user.id, u[0], u[1], u[2], u[5], bool(m.forward_origin))
     
-    if res:
+    if not res:
+        await m.answer(t("ai_error", u[5]), reply_markup=await get_kb(m.from_user.id))
+    else:
         reply = res.get('reply', '...')
-        await Database.add_to_context(m.from_user.id, "user", m.text)
+        await Database.add_to_context(m.from_user.id, "user", text)
         await Database.add_to_context(m.from_user.id, "assistant", reply)
         
         if res.get('save_note'):

@@ -5,4 +5,4 @@ apscheduler
 python-dotenv
 pytz
 aiogram-calendar
-youtube-transcript-api
+youtube-transcript-api>=1.0

@@ -1,4 +1,5 @@
 import re
+import asyncio
 import aiohttp
 import shutil
 import os
@@ -50,10 +51,9 @@ async def get_video_transcript(video_id, lang="uk"):
     """Отримує текст субтитрів"""
     try:
         languages = ['uk', 'en'] if lang == 'uk' else ['en', 'uk']
-        transcript_list = await YouTubeTranscriptApi.get_transcript(video_id, languages=languages)
-        formatter = lambda x: " ".join([d['text'] for d in x])
-        # Виконуємо синхронну функцію в окремому потоці, щоб не блокувати бота
-        return formatter(transcript_list)[:15000]
+        # Бібліотека синхронна: окремий потік, щоб не блокувати бота
+        transcript = await asyncio.to_thread(YouTubeTranscriptApi().fetch, video_id, languages=languages)
+        return " ".join(line.text for line in transcript)[:15000]
     except Exception as e:
         logger.error(f"YouTube error: {e}")
         return None

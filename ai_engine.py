@@ -9,10 +9,26 @@ from config import GROQ_KEY, TIMEZONE, logger
 from utils import clean_json_response, get_weather, get_video_transcript
 from locales import t
 
-MODEL_TEXT = "llama-3.3-70b-versatile"
-MODEL_VISION = "llama-3.2-11b-vision-preview"
+# Groq час від часу вимикає моделі: https://console.groq.com/docs/deprecations
+MODEL_TEXT = "openai/gpt-oss-120b"
+MODEL_VISION = "qwen/qwen3.8-27b"
 MODEL_AUDIO = "whisper-large-v3"
+GROQ_URL = "https://api.groq.com/openai/v1"
 REQUEST_TIMEOUT = ClientTimeout(total=25, connect=10)
+
+async def groq_post(path, **body):
+    """Один запит до Groq. Відмову (ключ, вимкнена модель, ліміт) видно в журналі разом із причиною."""
+    async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
+        async with session.post(f"{GROQ_URL}/{path}", headers={"Authorization": f"Bearer {GROQ_KEY}"}, **body) as resp:
+            data = await resp.json(content_type=None)
+            if resp.status != 200:
+                error = (data or {}).get("error") or {}
+                raise RuntimeError(f"Groq {resp.status}: {error.get('code') or error.get('message')}")
+            return data
+
+async def groq_chat(**payload):
+    data = await groq_post("chat/completions", json=payload)
+    return data["choices"][0]["message"]["content"]
 
 def sanitize_ai_reply(text: str, lang: str) -> str:
     if not text:
@@ -31,15 +47,12 @@ async def groq_transcribe(file_path, lang="uk"):
     if not GROQ_KEY:
         return ""
 
-    url = "https://api.groq.com/openai/v1/audio/transcriptions"
     try:
         with open(file_path, 'rb') as f:
             data = aiohttp.FormData()
             data.add_field('file', f)
             data.add_field('model', MODEL_AUDIO)
-            async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
-                async with session.post(url, headers={"Authorization": f"Bearer {GROQ_KEY}"}, data=data) as resp:
-                    return (await resp.json()).get('text', '')
+            return (await groq_post("audio/transcriptions", data=data)).get('text', '')
     except Exception as e:
         logger.error(f"Transcribe error: {e}")
         return ""
@@ -59,14 +72,14 @@ async def groq_analyze_image(text_prompt, image_path, is_toxic, lang="uk"):
             {"type": "text", "text": f"{text_prompt}. System instruction: {base_style}. Language: {lang}"},
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}}
         ]}],
-        "max_tokens": 400
+        "max_tokens": 400,
+        "reasoning_effort": "none"
     }
     try:
-        async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
-            async with session.post("https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_KEY}"}, json=payload) as resp:
-                return (await resp.json())['choices'][0]['message']['content']
-    except: return "Error analyzing image."
+        return await groq_chat(**payload)
+    except Exception as e:
+        logger.error(f"Vision error: {e}")
+        return t("ai_error", lang)
 
 async def groq_summarize_video(video_id, lang="uk"):
     if not GROQ_KEY:
@@ -94,11 +107,7 @@ async def groq_summarize_video(video_id, lang="uk"):
         ]
     }
     try:
-        async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
-            async with session.post("https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_KEY}"}, json=payload) as resp:
-                data = await resp.json()
-                return data['choices'][0]['message']['content']
+        return await groq_chat(**payload)
     except Exception as e:
         logger.error(f"Summarize error: {e}")
         return None
@@ -155,20 +164,15 @@ async def groq_text_brain(text, user_id, is_toxic, lat, lon, lang="uk", is_forwa
     messages = [{"role": "system", "content": system_prompt}] + history + [{"role": "user", "content": text}]
     
     try:
-        async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
-            async with session.post("https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {GROQ_KEY}"}, 
-                json={
-                    "model": MODEL_TEXT,
-                    "messages": messages,
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.2
-                }) as resp:
-                data = await resp.json()
-                content = data['choices'][0]['message']['content']
-                parsed = json.loads(clean_json_response(content))
-                parsed['reply'] = sanitize_ai_reply(parsed.get('reply', ''), lang)
-                return parsed
+        content = await groq_chat(
+            model=MODEL_TEXT,
+            messages=messages,
+            response_format={"type": "json_object"},
+            temperature=0.2,
+        )
+        parsed = json.loads(clean_json_response(content))
+        parsed['reply'] = sanitize_ai_reply(parsed.get('reply', ''), lang)
+        return parsed
     except Exception as e:
         logger.error(f"Brain error: {e}")
         return None
